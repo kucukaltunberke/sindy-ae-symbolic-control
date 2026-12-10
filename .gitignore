@@ -1,0 +1,9 @@
+# Exclude reference papers, cloned repos, and report documents
+documents/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Generated large dataset files (re-run generate_pendulum_video.py to recreate)
+*.npz

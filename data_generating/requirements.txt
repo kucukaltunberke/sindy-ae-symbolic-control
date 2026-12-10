@@ -1,0 +1,4 @@
+# Tested on Python 3.8.10 (requires ffmpeg installed for .mp4 export)
+numpy>=1.24.4
+scipy>=1.10.1
+matplotlib>=3.7.5
