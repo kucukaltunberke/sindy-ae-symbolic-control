@@ -19,6 +19,14 @@ T_END = 10.0              # Simulation duration in seconds
 DT = 0.02                 # Time step (T_END / DT = 500 frames per trajectory)
 IMG_SIZE = 51             # Frame resolution (51 x 51 grayscale)
 
+# Physical parameters for damped torque-driven pendulum:
+# I * theta_ddot + m * g * l * sin(theta) = -b * theta_dot + u(t)
+MASS = 1.0                # Pendulum mass m
+LENGTH = 1.0              # Pendulum length l
+GRAVITY = 1.0             # Gravitational acceleration g (1.0 = Champion et al. normalized time scale)
+INERTIA = MASS * LENGTH ** 2  # Moment of inertia I
+DAMPING = 0.1             # Viscous damping coefficient b (0.0 = undamped)
+
 # Control input types mixed across trajectories (inspired by Kaiser et al., SINDY-MPC)
 # Available: "none", "sine", "sphs", "chirp"
 CONTROL_TYPES = ["none", "sine", "sphs", "chirp"]
@@ -67,10 +75,11 @@ def make_control_func(control_type, rng):
 def sample_initial_conditions(n_ics, rng):
     """Sample oscillating pendulum initial conditions well below the separatrix."""
     z0s = np.zeros((n_ics, 2))
+    mgl = MASS * GRAVITY * LENGTH
     i = 0
     while i < n_ics:
         z0 = np.array([rng.uniform(-np.pi, np.pi), rng.uniform(-2.1, 2.1)])
-        if z0[1] ** 2 / 2.0 - np.cos(z0[0]) > MAX_IC_ENERGY:
+        if 0.5 * INERTIA * z0[1] ** 2 - mgl * np.cos(z0[0]) > MAX_IC_ENERGY * mgl:
             continue
         z0s[i] = z0
         i += 1
@@ -132,8 +141,11 @@ def generate_split(n_ics, rng):
         controls.append(ctrl_type)
         u_func = make_control_func(ctrl_type, rng)
 
-        # Torque-driven pendulum: theta_ddot = -sin(theta) + u(t)
-        f = lambda state, ti: [state[1], -np.sin(state[0]) + u_func(ti)]
+        # Damped torque-driven pendulum: I*theta_ddot + m*g*l*sin(theta) = -b*theta_dot + u(t)
+        f = lambda state, ti: [
+            state[1],
+            (-(MASS * GRAVITY * LENGTH) * np.sin(state[0]) - DAMPING * state[1] + u_func(ti)) / INERTIA,
+        ]
         z[i] = odeint(f, z0s[i], t)
         u[i] = np.array([u_func(ti) for ti in t], dtype=np.float32)
         dz[i] = np.array([f(z[i, j], t[j]) for j in range(t.size)], dtype=np.float32)
@@ -156,6 +168,11 @@ def generate_split(n_ics, rng):
         "dz": z[:, :, 1].reshape(n_total, 1),
         "ddz": dz[:, :, 1].reshape(n_total, 1),
         "u": u.reshape(n_total, 1),
+        "m": np.float32(MASS),
+        "l": np.float32(LENGTH),
+        "g": np.float32(GRAVITY),
+        "I": np.float32(INERTIA),
+        "b": np.float32(DAMPING),
     }
 
 

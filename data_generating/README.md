@@ -10,7 +10,7 @@ This document explains what was set up in this workspace, where the reference co
    - **Champion et al. (2019)** — cloned [`kpchamp/SindyAutoencoders`](https://github.com/kpchamp/SindyAutoencoders) into `documents/champion_et_al/SindyAutoencoders/` alongside the paper `1904.02107v2.pdf`.
    - **Kaiser et al. (2018)** — cloned [`eurika-kaiser/SINDY-MPC`](https://github.com/eurika-kaiser/SINDY-MPC) into `documents/kaiser_et_al/SINDY-MPC/`.
 2. **Extracted & Extended the Pendulum Video Generator** into `data_generating/generate_pendulum_video.py` so it runs independently without TensorFlow 1 or the rest of the original repository.
-3. **Added Pivot-Joint Torque Control** ($\ddot{\theta} = -\sin(\theta) + u(t)$) with multiple smooth excitation signals (`none`, `sine`, `sphs`, `chirp`), randomized per trajectory.
+3. **Added Damped Pivot-Joint Torque Dynamics** ($I\ddot{\theta}(t) + mgl\sin\theta(t) = -b\dot{\theta}(t) + u(t)$) with configurable physical parameters (`MASS`, `LENGTH`, `GRAVITY`, `INERTIA`, `DAMPING`) and multiple smooth excitation signals (`none`, `sine`, `sphs`, `chirp`), randomized per trajectory.
 4. **Structured Stacked Train / Validation / Test Splits** (`pendulum_train.npz`, `pendulum_val.npz`, `pendulum_test.npz`) ready for mini-batch neural network training (e.g., PyTorch `DataLoader`).
 5. **Added MP4 Video Visualization** rendering all trajectories in a split side-by-side in a single grid video (`pendulum_train_grid.mp4`), showing both unactuated and actuated dynamics.
 6. **Added Dependency File** (`requirements.txt`) for easy sharing with teammates.
@@ -31,7 +31,9 @@ This document explains what was set up in this workspace, where the reference co
 
 Compared to `examples/pendulum/example_pendulum.py` from Champion et al.:
 
-- **Actuated dynamics**: Replaced $\ddot{\theta} = -\sin(\theta)$ with the torque-driven pendulum $\ddot{\theta} = -\sin(\theta) + u(t)$, where $u(t)$ is a torque applied at the pivot joint. Setting `control_type = "none"` ($u(t) = 0$) recovers the exact original unactuated system.
+- **Damped & actuated dynamics**: Replaced $\ddot{\theta} = -\sin(\theta)$ with the damped torque-driven pendulum from the project report:
+  $$I\ddot{\theta}(t) + mgl\sin\theta(t) = -b\dot{\theta}(t) + u(t) \iff \ddot{\theta}(t) = -\frac{mgl}{I}\sin\theta(t) - \frac{b}{I}\dot{\theta}(t) + \frac{1}{I}u(t)$$
+  with configurable top-level physical constants (`MASS = 1.0`, `LENGTH = 1.0`, `GRAVITY = 1.0`, `INERTIA = MASS * LENGTH ** 2`, `DAMPING = 0.1`). Setting `DAMPING = 0.0` and `control_type = "none"` ($u(t) = 0$) recovers the exact original unactuated Champion et al. system.
 - **Diverse control inputs**: Added `make_control_func()` supporting four smooth ($C^\infty$) excitation classes:
   - `none`: $u(t) = 0$ (free oscillation, helps isolate $-\sin(\theta)$).
   - `sine`: randomized sinusoidal torque.
@@ -56,21 +58,21 @@ The pipeline in `generate_pendulum_video.py` runs in six stages:
 1. **Configuration (`N_TRAIN_ICS`, `CONTROL_TYPES`, etc.)**  
    All tunable settings live at the top of the file. A single seeded NumPy RNG (`np.random.default_rng(SEED)`) controls reproducibility across splits.
 2. **Initial Condition Sampling (`sample_initial_conditions`)**  
-   Samples $(\theta_0, \dot{\theta}_0)$ uniformly in $[-\pi, \pi] \times [-2.1, 2.1]$ and rejects states with mechanical energy $\dot{\theta}_0^2 / 2 - \cos\theta_0 > \text{MAX\_IC\_ENERGY}$ (default `0.5`), keeping initial conditions well below the separatrix.
+   Samples $(\theta_0, \dot{\theta}_0)$ uniformly in $[-\pi, \pi] \times [-2.1, 2.1]$ and rejects states with mechanical energy $\tfrac{1}{2}I\dot{\theta}_0^2 - mgl\cos\theta_0 > \text{MAX\_IC\_ENERGY}\cdot mgl$ (default `MAX_IC_ENERGY = 0.5`), keeping initial conditions well below the separatrix.
 3. **Control Signal & ODE Integration (`make_control_func`, `generate_split`)**  
    Each trajectory cycles through `CONTROL_TYPES` (`none`, `sine`, `sphs`, `chirp`) with randomized amplitude, frequency, and phase. `scipy.integrate.odeint` integrates:
-   $$\dot{z}_1 = z_2, \qquad \dot{z}_2 = -\sin(z_1) + u(t)$$
+   $$\dot{z}_1 = z_2, \qquad \dot{z}_2 = \frac{-mgl\sin(z_1) - b z_2 + u(t)}{I}$$
    on $t \in [0, 10)$ with $\Delta t = 0.02$ (500 time steps). Both $u(t)$ and the true derivatives $\dot{z} = [\dot{\theta}, \ddot{\theta}]$ are recorded at every step.
 4. **Frame Rendering & Analytical Derivatives (`pendulum_to_movie`)**  
    On a $51 \times 51$ grid $(y_1, y_2) \in [-1.5, 1.5]^2$, each continuous angle $\theta$ is rendered directly as a Gaussian blob at the bob position $(\cos(\theta - \pi/2), \sin(\theta - \pi/2))$ (no wrapping is applied to `z`, avoiding $2\pi$ discontinuities):
    $$x(y_1, y_2, t) = \exp\!\left(-\frac{(y_1 - \cos(\theta - \pi/2))^2 + (y_2 - \sin(\theta - \pi/2))^2}{0.05}\right)$$
-   First and second frame time derivatives (`dx`, `ddx`) are computed analytically via the chain rule using $\dot{\theta}$ and $\ddot{\theta} = -\sin(\theta) + u(t)$, so the effect of the torque input is exact in `ddx`.
+   First and second frame time derivatives (`dx`, `ddx`) are computed analytically via the chain rule using $\dot{\theta}$ and $\ddot{\theta} = (-mgl\sin(\theta) - b\dot{\theta} + u(t)) / I$, so the effects of damping and applied torque are exact in `ddx`.
 5. **Stacking & Saving (`generate_split`, `np.savez`)**  
    All trajectories are flattened and stacked along axis 0:
    - `x`, `dx`, `ddx`: shape `(n_ics * 500, 2601)`
    - `z`, `dz`, `ddz`, `u`: shape `(n_ics * 500, 1)`
    - `traj_id`: shape `(n_ics * 500,)`
-   - `t`: shape `(500,)`, `controls`: shape `(n_ics,)`, plus scalars `n_ics`, `n_steps`, `img_size`.
+   - `t`: shape `(500,)`, `controls`: shape `(n_ics,)`, plus scalars `n_ics`, `n_steps`, `img_size`, `m`, `l`, `g`, `I`, `b`.
 6. **Grid Video Rendering (`save_grid_mp4`)**  
    Reshapes `x` back to `(n_ics, 500, 51, 51)` and `u` to `(n_ics, 500)`, arranges up to `VIDEO_MAX_TRAJS` trajectories in a square-ish subplot grid, updates each frame and its live `u(t)` label, and encodes an H.264 MP4 at 50 fps (`1 / DT`) using `ffmpeg`.
 
